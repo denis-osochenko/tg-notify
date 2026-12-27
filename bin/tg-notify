@@ -1,0 +1,103 @@
+#!/bin/bash
+# Telegram alerts for long commands and for Claude Code waiting on you. See README.md.
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+AWAY="${TG_NOTIFY_AWAY_SECONDS:-120}"      # no keyboard/mouse input for this long = away
+POLL="${TG_NOTIFY_POLL_SECONDS:-5}"
+MAX_WAIT="${TG_NOTIFY_MAX_WAIT:-14400}"    # give up after 4 hours
+GRACE=2                                    # ignore terminal input this close to the event
+LOG="${TG_NOTIFY_LOG:-$HOME/Library/Logs/tg-notify.log}"
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; }
+secret() { security find-generic-password -s "$1" -w 2>/dev/null; }
+
+# api METHOD [curl args...]: the token goes through stdin so it never shows up in `ps`.
+api() {
+  local method=$1 token; shift
+  token=$(secret tg-bot-token)
+  [ -n "$token" ] || { echo "no tg-bot-token in Keychain" >&2; return 1; }
+  printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$token" "$method" |
+    curl -sS -m 15 --retry 3 -K - "$@"
+}
+
+send() {
+  local chat out
+  chat=$(secret tg-chat-id)
+  [ -n "$chat" ] || { log "no chat id, run: tg-notify setup"; echo "run: tg-notify setup" >&2; return 1; }
+  out=$(api sendMessage --data-urlencode "chat_id=$chat" --data-urlencode "text=$1" 2>&1)
+  if [ "$(printf '%s' "$out" | jq -r '.ok' 2>/dev/null)" != true ]; then
+    log "send failed: $out"; echo "send failed: $out" >&2; return 1
+  fi
+}
+
+setup() {
+  local chats
+  chats=$(api getUpdates | jq -r '[.result[]?.message.chat | select(.type == "private") | .id] | unique | .[]')
+  case $(printf '%s' "$chats" | grep -c .) in
+    0) echo "No messages found. Write anything to your bot in Telegram, then run this again." >&2; return 1 ;;
+    1) ;;
+    *) echo "Several people wrote to this bot. Store yours: security add-generic-password -U -a \"\$USER\" -s tg-chat-id -w <id>" >&2
+       printf '%s\n' "$chats" >&2; return 1 ;;
+  esac
+  security add-generic-password -U -a "$USER" -s tg-chat-id -w "$chats" && send "tg-notify is set up" && echo "Test message sent."
+}
+
+# Seconds since the last keyboard/mouse input anywhere on the Mac. Unknown counts as away.
+idle_seconds() {
+  local ns
+  ns=$(ioreg -c IOHIDSystem -d 4 2>/dev/null | sed -n 's/.*"HIDIdleTime" *= *\([0-9][0-9]*\).*/\1/p' | head -1)
+  if [ -n "$ns" ]; then echo $((ns / 1000000000)); else echo "$AWAY"; fi
+}
+
+# wait_away TTY MIN_WAIT TEXT: send TEXT once you are away and MIN_WAIT has passed.
+# Input in TTY after the start means you have seen it, so nothing is sent.
+wait_away() {
+  local tty=$1 min=$2 text=$3 start now seen
+  start=$(date +%s)
+  while :; do
+    now=$(date +%s)
+    if [ -n "$tty" ]; then
+      seen=$(/usr/bin/stat -f %a "$tty" 2>/dev/null) || return 0   # terminal closed
+      [ "$seen" -gt $((start + GRACE)) ] && return 0
+    fi
+    if [ $((now - start)) -ge "$min" ] && [ "$(idle_seconds)" -ge "$AWAY" ]; then
+      send "$text"; return
+    fi
+    [ $((now - start)) -ge "$MAX_WAIT" ] && return 0
+    sleep "$POLL"
+  done
+}
+
+# Hooks have no terminal of their own: use the one of the closest ancestor.
+parent_tty() {
+  local pid=$PPID t
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    t=$(ps -o tty= -p "$pid" | tr -d ' ')
+    case $t in ''|'??') ;; *) echo "/dev/$t"; return ;; esac
+    pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  done
+}
+
+# Claude Code Notification hook, JSON on stdin.
+claude_hook() {
+  local input type msg cwd already min
+  input=$(cat)
+  type=$(printf '%s' "$input" | jq -r '.notification_type // empty')
+  msg=$(printf '%s' "$input" | jq -r '.message // "Claude is waiting for you"')
+  cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+  case $type in
+    idle_prompt) already=60 ;;             # Claude Code fires it about 60 s after the reply
+    permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input) already=6 ;;
+    *) return 0 ;;
+  esac
+  min=$((AWAY - already)); [ "$min" -lt 0 ] && min=0
+  wait_away "${TG_NOTIFY_TTY-$(parent_tty)}" "$min" "🤖 $msg ($(basename "${cwd:-$PWD}"))"
+}
+
+case $1 in
+  send) send "$2" ;;
+  setup) setup ;;
+  wait) wait_away "$2" 0 "$3" ;;
+  claude-hook) claude_hook ;;
+  *) echo "usage: tg-notify send TEXT | setup | wait TTY TEXT | claude-hook" >&2; exit 2 ;;
+esac
