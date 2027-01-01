@@ -11,7 +11,7 @@ Telegram alerts for macOS when you are away from the Mac (no keyboard or mouse i
 🤖 Claude needs your permission (my-repo)
 ```
 
-Any input in that terminal after the event cancels the alert, because you have seen it. In VS Code, which has no terminal, a new prompt in the same session cancels it. Command alerts contain only the program name, exit code, duration and folder name, never the arguments.
+Any input in that terminal after the event cancels the alert, because you have seen it. For Claude, answering the permission prompt or sending a new prompt cancels it too, also in VS Code, which has no terminal. Each Claude session has at most one alert waiting: a newer one replaces it. Command alerts contain only the program name, exit code, duration and folder name, never the arguments.
 
 ## Requirements
 

@@ -152,3 +152,84 @@ class ClaudeStop(Case):
         self.put("idle", "999")
         p.wait(10)
         self.assertIn("Claude finished", self.get("sent"))
+
+
+class OneAlertPerSession(Case):
+    """An alert is dropped once you answered it, or once the session has something newer to say."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(CLAUDE_CODE_ENTRYPOINT="claude-vscode", TG_NOTIFY_TTY="", TG_NOTIFY_AWAY_SECONDS="1",
+                        TG_NOTIFY_MAX_WAIT="20")
+        self.put("idle", "0")
+        self.entry(type="user", promptId="first")
+
+    def entry(self, **entry):
+        with open(self.dir / "transcript", "a") as f:
+            f.write(json.dumps(entry, separators=(",", ":")) + "\n")
+
+    def tool_use(self, *ids):
+        for i in ids:
+            self.entry(type="assistant", message={"content": [{"type": "tool_use", "id": i}]})
+
+    def event(self, session="s1", **payload):
+        p = subprocess.Popen([str(BIN), "claude-hook"], stdin=subprocess.PIPE, text=True, env=self.env)
+        self.addCleanup(p.wait, 30)
+        p.stdin.write(json.dumps({"session_id": session, "cwd": "/x/my-repo",
+                                  "transcript_path": str(self.dir / "transcript"), **payload}))
+        p.stdin.close()
+        time.sleep(0.8)
+        return p
+
+    def permission(self, **kw):
+        return self.event(hook_event_name="Notification", notification_type="permission_prompt",
+                          message="Claude needs your permission", **kw)
+
+    def leave(self, *processes):
+        time.sleep(0.8)
+        self.put("idle", "999")
+        for p in processes:
+            p.wait(10)
+        return [line for line in self.get("sent").splitlines() if line.startswith("text=")]
+
+    def test_finish_replaces_an_older_permission_alert(self):
+        a = self.permission()
+        b = self.event(hook_event_name="Stop")
+        self.assertEqual(self.leave(a, b), ["text=🤖 Claude finished (my-repo)"])
+
+    def test_sessions_do_not_replace_each_other(self):
+        a = self.permission(session="s1")
+        b = self.event(session="s2", hook_event_name="Stop")
+        self.assertEqual(len(self.leave(a, b)), 2)
+
+    def test_events_that_never_alert_replace_nothing(self):
+        a = self.permission()
+        b = self.event(hook_event_name="Notification", notification_type="auth_success")
+        self.assertEqual(len(self.leave(a, b)), 1)
+
+    def test_approving_cancels_while_the_tool_still_runs(self):
+        self.tool_use("t1")
+        a = self.permission()
+        self.entry(type="call-started", toolUseId="t1")
+        self.assertEqual(self.leave(a), [])
+
+    def test_denying_cancels(self):
+        self.tool_use("t1")
+        a = self.permission()
+        self.entry(type="user", promptId="first", message={"content": [{"type": "tool_result", "tool_use_id": "t1"}]})
+        self.assertEqual(self.leave(a), [])
+
+    def test_another_tool_finishing_does_not_cancel(self):
+        self.tool_use("t1", "t2")
+        self.entry(type="call-started", toolUseId="t2")
+        a = self.permission()
+        self.entry(type="user", promptId="first", message={"content": [{"type": "tool_result", "tool_use_id": "t2"}]})
+        self.assertEqual(len(self.leave(a)), 1)
+
+    def test_unwritable_state_still_alerts(self):
+        self.env["TG_NOTIFY_STATE"] = "/dev/null/nope"
+        self.assertEqual(len(self.leave(self.permission())), 1)
+
+    def test_state_is_cleaned_up(self):
+        self.leave(self.permission())
+        self.assertEqual(list((self.dir / "state").glob("*")), [])

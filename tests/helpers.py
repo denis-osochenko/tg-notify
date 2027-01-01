@@ -25,7 +25,8 @@ class Case(unittest.TestCase):
         self.touch_tty(-10)
         self.env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}", "FAKE": str(self.dir),
                     "TG_NOTIFY_LOG": str(self.dir / "log"), "TG_NOTIFY_POLL_SECONDS": "0.1",
-                    "TG_NOTIFY_TTY": str(self.tty), "TG_NOTIFY_MAX_WAIT": "2"}
+                    "TG_NOTIFY_TTY": str(self.tty), "TG_NOTIFY_MAX_WAIT": "2",
+                    "TG_NOTIFY_STATE": str(self.dir / "state")}
 
     def put(self, name, text): (self.dir / name).write_text(text)
     def get(self, name):
