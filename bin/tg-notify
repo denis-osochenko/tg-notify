@@ -7,6 +7,7 @@ POLL="${TG_NOTIFY_POLL_SECONDS:-5}"
 MAX_WAIT="${TG_NOTIFY_MAX_WAIT:-14400}"    # give up after 4 hours
 GRACE=2                                    # ignore terminal input this close to the event
 LOG="${TG_NOTIFY_LOG:-$HOME/Library/Logs/tg-notify.log}"
+STATE="${TG_NOTIFY_STATE:-${TMPDIR:-/tmp}/tg-notify}"   # one file per Claude session: pid of its newest alert
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; }
 secret() { security find-generic-password -s "$1" -w 2>/dev/null; }
@@ -49,17 +50,40 @@ idle_seconds() {
   if [ -n "$ns" ]; then echo $((ns / 1000000000)); else echo "$AWAY"; fi
 }
 
-# wait_away TTY MIN_WAIT TEXT: send TEXT once you are away and MIN_WAIT has passed.
-# Input in TTY after the start means you have seen it, so nothing is sent.
+# Id of the newest prompt in a Claude Code transcript. Other entries are also written after a reply,
+# so the modification time of the file says nothing.
+last_prompt() { tail -c 1000000 "$1" 2>/dev/null | grep -ao '"promptId":"[^"]*"' | tail -1; }
+
+# Ids of tool calls that have neither started nor been refused, so they may be waiting for permission.
+pending_tools() {
+  tail -c 1000000 "$1" 2>/dev/null | jq -Rrn '[inputs | fromjson?] as $all
+    | def parts(t): $all[] | select(.type == t) | .message.content | arrays | .[];
+    [parts("assistant") | select(.type == "tool_use") | .id]
+    - [$all[] | select(.type == "call-started") | .toolUseId]
+    - [parts("user") | select(.type == "tool_result") | .tool_use_id] | .[]' 2>/dev/null
+}
+
+# answered TRANSCRIPT PROMPT TOOLS: there is a newer prompt, or none of TOOLS is pending any more.
+answered() {
+  [ "$(last_prompt "$1")" != "$2" ] && return 0
+  [ -n "$3" ] && ! pending_tools "$1" | grep -qxF "$3"
+}
+
+# wait_away TTY MIN_WAIT TEXT [TRANSCRIPT] [CLAIM]: send TEXT once you are away and MIN_WAIT has passed.
+# Input in TTY or an answer in TRANSCRIPT after the start means you have seen it, so nothing is sent.
+# The same goes for a newer alert of the session, which puts its own pid in the CLAIM file.
 wait_away() {
-  local tty=$1 min=$2 text=$3 start now seen
+  local tty=$1 min=$2 text=$3 transcript=$4 claim=$5 start now seen prompt tools
   start=$(date +%s)
+  [ -n "$transcript" ] && prompt=$(last_prompt "$transcript") && tools=$(pending_tools "$transcript")
   while :; do
     now=$(date +%s)
     if [ -n "$tty" ]; then
       seen=$(/usr/bin/stat -f %a "$tty" 2>/dev/null) || return 0   # terminal closed
       [ "$seen" -gt $((start + GRACE)) ] && return 0
     fi
+    [ -n "$claim" ] && [ "$(cat "$claim" 2>/dev/null)" != $$ ] && return 0
+    [ -n "$transcript" ] && answered "$transcript" "$prompt" "$tools" && return 0
     if [ $((now - start)) -ge "$min" ] && [ "$(idle_seconds)" -ge "$AWAY" ]; then
       send "$text"; return
     fi
@@ -78,20 +102,33 @@ parent_tty() {
   done
 }
 
-# Claude Code Notification hook, JSON on stdin.
+# Claude Code Notification and Stop hook, JSON on stdin.
 claude_hook() {
-  local input type msg cwd already min
+  local input type msg cwd already min transcript session claim
   input=$(cat)
   type=$(printf '%s' "$input" | jq -r '.notification_type // empty')
   msg=$(printf '%s' "$input" | jq -r '.message // "Claude is waiting for you"')
   cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+  if [ "$(printf '%s' "$input" | jq -r '.hook_event_name // empty')" = Stop ]; then
+    # VS Code sessions never get idle_prompt. Terminal ones do, and would alert twice.
+    [ "$CLAUDE_CODE_ENTRYPOINT" = claude-vscode ] || return 0
+    type=stop msg="Claude finished"
+  fi
   case $type in
+    stop) already=0 ;;
     idle_prompt) already=60 ;;             # Claude Code fires it about 60 s after the reply
     permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input) already=6 ;;
     *) return 0 ;;
   esac
+  transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty')
+  session=$(printf '%s' "$input" | jq -r '.session_id // empty' | tr -cd 'A-Za-z0-9_-')
+  if [ -n "$session" ] && mkdir -p "$STATE" 2>/dev/null && echo $$ 2>/dev/null >"$STATE/$session"; then
+    claim="$STATE/$session"
+  fi
   min=$((AWAY - already)); [ "$min" -lt 0 ] && min=0
-  wait_away "${TG_NOTIFY_TTY-$(parent_tty)}" "$min" "🤖 $msg ($(basename "${cwd:-$PWD}"))"
+  wait_away "${TG_NOTIFY_TTY-$(parent_tty)}" "$min" "🤖 $msg ($(basename "${cwd:-$PWD}"))" "$transcript" "$claim"
+  [ -n "$claim" ] && [ "$(cat "$claim" 2>/dev/null)" = $$ ] && rm -f "$claim"
+  return 0
 }
 
 case $1 in
