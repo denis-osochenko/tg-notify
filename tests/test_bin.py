@@ -1,4 +1,4 @@
-import subprocess, time
+import json, subprocess, time
 from helpers import BIN, Case
 
 
@@ -92,3 +92,63 @@ class ClaudeHook(Case):
     def test_without_a_terminal_only_idle_time_counts(self):
         self.hook("idle_prompt", TG_NOTIFY_AWAY_SECONDS="6", TG_NOTIFY_TTY="")
         self.assertIn("my-repo", self.get("sent"))
+
+
+class ClaudeStop(Case):
+    """VS Code sessions never get idle_prompt, so the Stop hook has to do the job there."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(CLAUDE_CODE_ENTRYPOINT="claude-vscode", TG_NOTIFY_TTY="", TG_NOTIFY_AWAY_SECONDS="1")
+        self.add_entry("first")
+
+    def add_entry(self, prompt=None):
+        entry = {"type": "user", "promptId": prompt} if prompt else {"type": "cost-state"}
+        with open(self.dir / "transcript", "a") as f:
+            f.write(json.dumps(entry, separators=(",", ":")) + "\n")
+
+    def payload(self, **extra):
+        return json.dumps({"hook_event_name": "Stop", "cwd": "/x/my-repo", "last_assistant_message": "secret",
+                           "transcript_path": str(self.dir / "transcript"), **extra})
+
+    def start(self, **env):
+        p = subprocess.Popen([str(BIN), "claude-hook"], stdin=subprocess.PIPE, text=True, env={**self.env, **env})
+        p.stdin.write(self.payload()); p.stdin.close()
+        return p
+
+    def test_finished_in_vscode_alerts_without_the_reply_text(self):
+        self.run_bin("claude-hook", stdin=self.payload())
+        self.assertIn("Claude finished (my-repo)", self.get("sent"))
+        self.assertNotIn("secret", self.get("sent"))
+
+    def test_missing_transcript_still_alerts(self):
+        self.run_bin("claude-hook", stdin=self.payload(transcript_path="/nope"))
+        self.assertIn("Claude finished (my-repo)", self.get("sent"))
+
+    def test_finished_in_a_terminal_is_left_to_idle_prompt(self):
+        self.run_bin("claude-hook", stdin=self.payload(), CLAUDE_CODE_ENTRYPOINT="cli")
+        self.assertEqual(self.get("sent"), "")
+
+    def test_waits_until_you_have_been_away_long_enough(self):
+        self.run_bin("claude-hook", stdin=self.payload(), TG_NOTIFY_AWAY_SECONDS="120")
+        self.assertEqual(self.get("sent"), "")
+
+    def test_new_prompt_in_the_session_cancels(self):
+        self.put("idle", "0")
+        p = self.start(TG_NOTIFY_MAX_WAIT="20")
+        time.sleep(0.6)
+        self.add_entry("second")
+        time.sleep(0.6)
+        self.put("idle", "999")
+        p.wait(10)
+        self.assertEqual(self.get("sent"), "")
+
+    def test_other_transcript_writes_do_not_cancel(self):
+        self.put("idle", "0")
+        p = self.start(TG_NOTIFY_MAX_WAIT="20")
+        time.sleep(0.6)
+        self.add_entry()
+        time.sleep(0.6)
+        self.put("idle", "999")
+        p.wait(10)
+        self.assertIn("Claude finished", self.get("sent"))

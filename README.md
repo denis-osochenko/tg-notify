@@ -11,7 +11,7 @@ Telegram alerts for macOS when you are away from the Mac (no keyboard or mouse i
 🤖 Claude needs your permission (my-repo)
 ```
 
-Any input in that terminal after the event cancels the alert, because you have seen it. Command alerts contain only the program name, exit code, duration and folder name, never the arguments.
+Any input in that terminal after the event cancels the alert, because you have seen it. In VS Code, which has no terminal, a new prompt in the same session cancels it. Command alerts contain only the program name, exit code, duration and folder name, never the arguments.
 
 ## Requirements
 
@@ -47,7 +47,7 @@ The steps assume the repo is in `~/Pet/tg-notify`. If you clone it elsewhere, ch
    source ~/Pet/tg-notify/zsh/tg-notify.zsh
    ```
 
-6. For Claude Code alerts, add this entry to the `hooks.Notification` array in `~/.claude/settings.json`, keeping any entries already there, and restart Claude Code:
+6. For Claude Code alerts, add these entries to the `hooks.Notification` and `hooks.Stop` arrays in `~/.claude/settings.json`, keeping any entries already there, and restart Claude Code:
 
    ```json
    {
@@ -63,10 +63,23 @@ The steps assume the repo is in `~/Pet/tg-notify`. If you clone it elsewhere, ch
              }
            ]
          }
+       ],
+       "Stop": [
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "~/Pet/tg-notify/bin/tg-notify claude-hook",
+               "async": true
+             }
+           ]
+         }
        ]
      }
    }
    ```
+
+   `Stop` is for the VS Code extension, which never sends `idle_prompt`. In a terminal it is ignored.
 
 To check command alerts, run `perl -e 'sleep 125'` in a new tab and leave the keyboard and mouse alone.
 
@@ -88,7 +101,7 @@ Set these in `~/.zshrc` before the `source` line.
 
 ## Uninstall
 
-Remove the line from `~/.zshrc` and the entry from `~/.claude/settings.json`, then delete the Keychain items:
+Remove the line from `~/.zshrc` and the entries from `~/.claude/settings.json`, then delete the Keychain items:
 
 ```sh
 security delete-generic-password -s tg-bot-token

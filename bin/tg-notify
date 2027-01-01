@@ -49,17 +49,23 @@ idle_seconds() {
   if [ -n "$ns" ]; then echo $((ns / 1000000000)); else echo "$AWAY"; fi
 }
 
-# wait_away TTY MIN_WAIT TEXT: send TEXT once you are away and MIN_WAIT has passed.
-# Input in TTY after the start means you have seen it, so nothing is sent.
+# Id of the newest prompt in a Claude Code transcript. Other entries are also written after a reply,
+# so the modification time of the file says nothing.
+last_prompt() { tail -c 1000000 "$1" 2>/dev/null | grep -ao '"promptId":"[^"]*"' | tail -1; }
+
+# wait_away TTY MIN_WAIT TEXT [TRANSCRIPT]: send TEXT once you are away and MIN_WAIT has passed.
+# Input in TTY or a new prompt in TRANSCRIPT after the start means you have seen it, so nothing is sent.
 wait_away() {
-  local tty=$1 min=$2 text=$3 start now seen
+  local tty=$1 min=$2 text=$3 transcript=$4 start now seen prompt
   start=$(date +%s)
+  [ -n "$transcript" ] && prompt=$(last_prompt "$transcript")
   while :; do
     now=$(date +%s)
     if [ -n "$tty" ]; then
       seen=$(/usr/bin/stat -f %a "$tty" 2>/dev/null) || return 0   # terminal closed
       [ "$seen" -gt $((start + GRACE)) ] && return 0
     fi
+    [ -n "$transcript" ] && [ "$(last_prompt "$transcript")" != "$prompt" ] && return 0
     if [ $((now - start)) -ge "$min" ] && [ "$(idle_seconds)" -ge "$AWAY" ]; then
       send "$text"; return
     fi
@@ -78,20 +84,27 @@ parent_tty() {
   done
 }
 
-# Claude Code Notification hook, JSON on stdin.
+# Claude Code Notification and Stop hook, JSON on stdin.
 claude_hook() {
-  local input type msg cwd already min
+  local input type msg cwd already min transcript
   input=$(cat)
   type=$(printf '%s' "$input" | jq -r '.notification_type // empty')
   msg=$(printf '%s' "$input" | jq -r '.message // "Claude is waiting for you"')
   cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+  if [ "$(printf '%s' "$input" | jq -r '.hook_event_name // empty')" = Stop ]; then
+    # VS Code sessions never get idle_prompt. Terminal ones do, and would alert twice.
+    [ "$CLAUDE_CODE_ENTRYPOINT" = claude-vscode ] || return 0
+    type=stop msg="Claude finished"
+    transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty')
+  fi
   case $type in
+    stop) already=0 ;;
     idle_prompt) already=60 ;;             # Claude Code fires it about 60 s after the reply
     permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input) already=6 ;;
     *) return 0 ;;
   esac
   min=$((AWAY - already)); [ "$min" -lt 0 ] && min=0
-  wait_away "${TG_NOTIFY_TTY-$(parent_tty)}" "$min" "🤖 $msg ($(basename "${cwd:-$PWD}"))"
+  wait_away "${TG_NOTIFY_TTY-$(parent_tty)}" "$min" "🤖 $msg ($(basename "${cwd:-$PWD}"))" "$transcript"
 }
 
 case $1 in
