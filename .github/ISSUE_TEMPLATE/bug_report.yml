@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a problem with the alerts
+labels: ["bug"]
+body:
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Which alert
+      options:
+        - Terminal command
+        - Claude Code in a terminal
+        - Claude Code in VS Code
+        - Setup or sending
+    validations:
+      required: true
+  - type: input
+    id: claude-version
+    attributes:
+      label: Claude Code version
+      description: Output of `claude --version`, for Claude Code alerts
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Steps to reproduce and the observed behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Last lines of ~/Library/Logs/tg-notify.log, if it exists. Remove your bot token and chat ID.
+      render: text

@@ -1,0 +1,43 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Lint workflows and scripts
+        run: .github/scripts/lint.sh
+  unit:
+    # The scripts rely on macOS tools (BSD stat, ioreg, security).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: zsh -n zsh/tg-notify.zsh
+      - run: python3 -m unittest discover tests
+  ci:
+    needs: [checks, unit]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [ "$CHECKS" = success ] && [ "$UNIT" = success ]; then
+            exit 0
+          fi
+          echo "checks=$CHECKS unit=$UNIT"
+          exit 1
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          UNIT: ${{ needs.unit.result }}
