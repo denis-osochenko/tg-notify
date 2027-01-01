@@ -115,3 +115,11 @@ python3 -m unittest discover tests
 ```
 
 Telegram, Keychain and idle time are faked, so nothing is sent.
+
+## Development
+
+Setup, tests and layout are in [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: see [SECURITY.md](SECURITY.md).
+
+## Licence
+
+[PolyForm Noncommercial License 1.0.0](LICENSE). You may use, change and contribute, but you may not sell it. The source is available but this is not an OSI open source licence.
