@@ -63,6 +63,14 @@ pending_tools() {
     - [parts("user") | select(.type == "tool_result") | .tool_use_id] | .[]' 2>/dev/null
 }
 
+# Title of the session in a transcript: the one you gave it, else the newest generated one.
+session_title() {
+  tail -c 1000000 "$1" 2>/dev/null | jq -Rrn 'reduce (inputs | fromjson? | objects) as $e ({};
+    if $e.type == "custom-title" then .custom = $e.customTitle
+    elif $e.type == "ai-title" then .ai = $e.aiTitle else . end)
+    | [.custom, .ai | strings | select(. != "")][0] // empty' 2>/dev/null
+}
+
 # answered TRANSCRIPT PROMPT TOOLS: there is a newer prompt, or none of TOOLS is pending any more.
 answered() {
   [ "$(last_prompt "$1")" != "$2" ] && return 0
@@ -70,10 +78,11 @@ answered() {
 }
 
 # wait_away TTY MIN_WAIT TEXT [TRANSCRIPT] [CLAIM]: send TEXT once you are away and MIN_WAIT has passed.
+# The title of the session in TRANSCRIPT is added on a second line.
 # Input in TTY or an answer in TRANSCRIPT after the start means you have seen it, so nothing is sent.
 # The same goes for a newer alert of the session, which puts its own pid in the CLAIM file.
 wait_away() {
-  local tty=$1 min=$2 text=$3 transcript=$4 claim=$5 start now seen prompt tools
+  local tty=$1 min=$2 text=$3 transcript=$4 claim=$5 start now seen prompt tools title
   start=$(date +%s)
   [ -n "$transcript" ] && prompt=$(last_prompt "$transcript") && tools=$(pending_tools "$transcript")
   while :; do
@@ -85,6 +94,8 @@ wait_away() {
     [ -n "$claim" ] && [ "$(cat "$claim" 2>/dev/null)" != $$ ] && return 0
     [ -n "$transcript" ] && answered "$transcript" "$prompt" "$tools" && return 0
     if [ $((now - start)) -ge "$min" ] && [ "$(idle_seconds)" -ge "$AWAY" ]; then
+      [ -n "$transcript" ] && title=$(session_title "$transcript")
+      [ -n "$title" ] && text+=$'\n'$title
       send "$text"; return
     fi
     [ $((now - start)) -ge "$MAX_WAIT" ] && return 0
