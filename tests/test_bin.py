@@ -154,8 +154,8 @@ class ClaudeStop(Case):
         self.assertIn("Claude finished", self.get("sent"))
 
 
-class OneAlertPerSession(Case):
-    """An alert is dropped once you answered it, or once the session has something newer to say."""
+class SessionCase(Case):
+    """Drives the hook with a transcript while you are still at the Mac; leave() sends what is left."""
 
     def setUp(self):
         super().setUp()
@@ -191,6 +191,10 @@ class OneAlertPerSession(Case):
         for p in processes:
             p.wait(10)
         return [line for line in self.get("sent").splitlines() if line.startswith("text=")]
+
+
+class OneAlertPerSession(SessionCase):
+    """An alert is dropped once you answered it, or once the session has something newer to say."""
 
     def test_finish_replaces_an_older_permission_alert(self):
         a = self.permission()
@@ -233,3 +237,34 @@ class OneAlertPerSession(Case):
     def test_state_is_cleaned_up(self):
         self.leave(self.permission())
         self.assertEqual(list((self.dir / "state").glob("*")), [])
+
+
+class SessionTitle(SessionCase):
+    """The title tells apart sessions of the same folder."""
+
+    def sent_after(self, process):
+        self.leave(process)
+        return self.get("sent")
+
+    def test_title_is_on_its_own_line(self):
+        self.entry(type="ai-title", aiTitle="Fix login")
+        self.assertIn("text=🤖 Claude finished (my-repo)\nFix login\n", self.sent_after(self.event(hook_event_name="Stop")))
+
+    def test_permission_alerts_have_it_too(self):
+        self.entry(type="ai-title", aiTitle="Fix login")
+        self.assertIn("needs your permission (my-repo)\nFix login\n", self.sent_after(self.permission()))
+
+    def test_newest_title_wins_also_when_written_during_the_wait(self):
+        self.entry(type="ai-title", aiTitle="Old")
+        p = self.event(hook_event_name="Stop")
+        self.entry(type="ai-title", aiTitle="New")
+        sent = self.sent_after(p)
+        self.assertIn("(my-repo)\nNew\n", sent)
+        self.assertNotIn("Old", sent)
+
+    def test_your_own_title_beats_a_generated_one(self):
+        self.entry(type="custom-title", customTitle="Mine")
+        self.entry(type="ai-title", aiTitle="Generated")
+        sent = self.sent_after(self.event(hook_event_name="Stop"))
+        self.assertIn("(my-repo)\nMine\n", sent)
+        self.assertNotIn("Generated", sent)

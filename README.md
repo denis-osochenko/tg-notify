@@ -9,9 +9,10 @@ Telegram alerts for macOS when you are away from the Mac (no keyboard or mouse i
 ✅ mvn finished in 6m 12s (my-repo)
 ❌ gradlew failed (1) after 3m 4s (my-repo)
 🤖 Claude needs your permission (my-repo)
+Fix the login redirect
 ```
 
-Any input in that terminal after the event cancels the alert, because you have seen it. For Claude, answering the permission prompt or sending a new prompt cancels it too, also in VS Code, which has no terminal. Each Claude session has at most one alert waiting: a newer one replaces it. Command alerts contain only the program name, exit code, duration and folder name, never the arguments.
+Any input in that terminal after the event cancels the alert, because you have seen it. For Claude, answering the permission prompt or sending a new prompt cancels it too, also in VS Code, which has no terminal. Each Claude session has at most one alert waiting: a newer one replaces it. Command alerts contain only the program name, exit code, duration and folder name, never the arguments. Claude alerts contain the folder name and the title of the session, never your prompts or Claude's replies. The title is the one you gave the session, or else the one Claude Code generated from the conversation.
 
 ## Requirements
 
